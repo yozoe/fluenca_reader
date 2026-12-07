@@ -1,13 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:path/path.dart' as path;
 import 'package:xml/xml.dart';
 
 import '../models/ebook.dart';
+import 'chapter_title.dart';
+import 'epub_stylesheet.dart';
+import 'image_size.dart';
 
 class EpubService {
   const EpubService({
@@ -97,7 +102,7 @@ class EpubService {
         );
       }
 
-      final navigationTitles = _readNavigationTitles(
+      final navigation = _readNavigation(
         archive,
         packageDirectory,
         manifest.values,
@@ -116,6 +121,14 @@ class EpubService {
             .toList();
       }
 
+      final navigationByPath = <String, List<_NavigationEntry>>{};
+      for (final entry in navigation) {
+        navigationByPath.putIfAbsent(entry.path, () => []).add(entry);
+      }
+      final chapterIndexes = <String, int>{};
+      String? continuedTitle;
+
+      final resources = _EpubResources(archive);
       final chapters = <ReflowableChapter>[];
       for (final item in readingOrder) {
         if (!_isHtmlMediaType(item.mediaType, item.href)) continue;
@@ -126,22 +139,36 @@ class EpubService {
         final chapterFile = _findArchiveFile(archive, chapterPath);
         if (chapterFile == null) continue;
 
-        final document = html_parser.parse(_decode(chapterFile));
+        final document = html_parser.parse(
+          _expandSelfClosingTags(_decode(chapterFile)),
+        );
         final body = document.body;
         if (body == null) continue;
 
-        final heading =
-            body.querySelector('h1, h2, h3') ?? document.querySelector('title');
-        final headingText = _cleanInlineText(heading?.text ?? '');
-        final navigationTitle = navigationTitles[chapterPath];
+        final entries = navigationByPath[chapterPath] ?? const [];
+        final firstEntry = entries.firstOrNull;
+        final (:title, :showsTitle) = resolveChapterTitle(
+          body,
+          hasToc: navigation.isNotEmpty,
+          firstEntry: firstEntry == null
+              ? null
+              : (title: firstEntry.title, anchor: firstEntry.anchor),
+          continuedTitle: continuedTitle,
+          fallbacks: [
+            cleanInlineText(document.querySelector('title')?.text ?? ''),
+            '第 ${chapters.length + 1} 章',
+          ],
+        );
+        if (entries.isNotEmpty) continuedTitle = entries.last.title;
+        chapterIndexes.putIfAbsent(chapterPath, () => chapters.length);
+        final chapterDirectory = path.posix.dirname(chapterPath);
+        resources.inlineStyles(document, chapterDirectory);
+        resources.resolveImages(body, chapterDirectory);
         chapters.add(
           ReflowableChapter(
-            title:
-                navigationTitle ??
-                (headingText.isEmpty
-                    ? '第 ${chapters.length + 1} 章'
-                    : headingText),
-            html: body.innerHtml,
+            title: title,
+            showsTitle: showsTitle,
+            html: _chapterMarkup(body),
             order: chapters.length,
           ),
         );
@@ -151,7 +178,28 @@ class EpubService {
         throw const EpubException('EPUB 中没有可阅读的章节');
       }
 
-      return ReflowableBook(title: title, author: author, chapters: chapters);
+      return ReflowableBook(
+        title: title,
+        author: author,
+        chapters: chapters,
+        toc: [
+          for (final entry in navigation)
+            if (chapterIndexes[entry.path] case final chapterIndex?)
+              ReflowableTocEntry(
+                title: entry.title,
+                chapterIndex: chapterIndex,
+                anchor: entry.anchor,
+                level: entry.level,
+              ),
+        ],
+        images: resources.images,
+        cover: _readCover(
+          packageDocument,
+          packageDirectory,
+          manifest,
+          resources,
+        ),
+      );
     } on EpubException {
       rethrow;
     } on ArchiveException catch (error) {
@@ -161,6 +209,29 @@ class EpubService {
     } on FormatException catch (error) {
       throw EpubException('EPUB 文件格式错误：$error');
     }
+  }
+
+  static ReflowableImage? _readCover(
+    XmlDocument packageDocument,
+    String packageDirectory,
+    Map<String, _ManifestItem> manifest,
+    _EpubResources resources,
+  ) {
+    // EPUB 3 marks the image itself, EPUB 2 names its manifest id.
+    var item = manifest.values
+        .where((item) => item.properties.contains('cover-image'))
+        .firstOrNull;
+    if (item == null) {
+      for (final meta in _elements(packageDocument, 'meta')) {
+        if (meta.getAttribute('name') != 'cover') continue;
+        item = manifest[meta.getAttribute('content')];
+        break;
+      }
+    }
+    final target = item == null
+        ? null
+        : _resolveHref(packageDirectory, item.href);
+    return target == null ? null : resources.loadImage(target);
   }
 
   static void _validateArchiveLimits(
@@ -184,13 +255,12 @@ class EpubService {
     }
   }
 
-  static Map<String, String> _readNavigationTitles(
+  /// Reads the table of contents, preferring EPUB 3 navigation over EPUB 2 NCX.
+  static List<_NavigationEntry> _readNavigation(
     Archive archive,
     String packageDirectory,
     Iterable<_ManifestItem> manifestItems,
   ) {
-    final titles = <String, String>{};
-
     for (final item in manifestItems.where(
       (item) => item.properties.contains('nav'),
     )) {
@@ -199,7 +269,9 @@ class EpubService {
         if (navigationPath == null) continue;
         final navigationFile = _findArchiveFile(archive, navigationPath);
         if (navigationFile == null) continue;
-        final document = html_parser.parse(_decode(navigationFile));
+        final document = html_parser.parse(
+          _expandSelfClosingTags(_decode(navigationFile)),
+        );
         final navigationElements = document.querySelectorAll('nav');
         final tableOfContents = navigationElements.firstWhere(
           (element) =>
@@ -207,17 +279,25 @@ class EpubService {
               element.attributes['role'] == 'doc-toc',
           orElse: () => navigationElements.first,
         );
-        final navigationDirectory = path.posix.dirname(navigationPath);
+        final entries = <_NavigationEntry>[];
         for (final anchor in tableOfContents.querySelectorAll('a[href]')) {
-          final href = anchor.attributes['href'];
-          final title = _cleanInlineText(anchor.text);
-          final chapterPath = href == null
-              ? null
-              : _resolveHref(navigationDirectory, href);
-          if (chapterPath != null && title.isNotEmpty) {
-            titles.putIfAbsent(chapterPath, () => title);
+          var level = -1;
+          for (
+            var ancestor = anchor.parent;
+            ancestor != null && ancestor != tableOfContents;
+            ancestor = ancestor.parent
+          ) {
+            if (ancestor.localName == 'ol') level++;
           }
+          _addNavigationEntry(
+            entries,
+            directory: path.posix.dirname(navigationPath),
+            href: anchor.attributes['href'],
+            title: anchor.text,
+            level: level,
+          );
         }
+        if (entries.isNotEmpty) return entries;
       } on Object {
         // A broken optional navigation document should not make the book
         // unreadable; the chapter heading remains available as a fallback.
@@ -237,27 +317,57 @@ class EpubService {
         final document = XmlDocument.parse(_decode(navigationFile));
         final navigationMap = _elements(document, 'navMap').firstOrNull;
         if (navigationMap == null) continue;
-        final navigationDirectory = path.posix.dirname(navigationPath);
+        final entries = <_NavigationEntry>[];
         for (final point in _elements(navigationMap, 'navPoint')) {
           final label = _elements(point, 'navLabel').firstOrNull;
-          final title = label == null ? null : _firstText(label, 'text');
-          final href = _elements(
-            point,
-            'content',
-          ).firstOrNull?.getAttribute('src');
-          final chapterPath = href == null
-              ? null
-              : _resolveHref(navigationDirectory, href);
-          if (chapterPath != null && title != null) {
-            titles.putIfAbsent(chapterPath, () => _cleanInlineText(title));
-          }
+          _addNavigationEntry(
+            entries,
+            directory: path.posix.dirname(navigationPath),
+            href: _elements(point, 'content').firstOrNull?.getAttribute('src'),
+            title: (label == null ? null : _firstText(label, 'text')) ?? '',
+            level: point.ancestorElements
+                .where((ancestor) => ancestor.name.local == 'navPoint')
+                .length,
+          );
         }
+        if (entries.isNotEmpty) return entries;
       } on Object {
         // EPUB 2 navigation is optional for reading; retain heading fallback.
       }
     }
 
-    return titles;
+    return const [];
+  }
+
+  static void _addNavigationEntry(
+    List<_NavigationEntry> entries, {
+    required String directory,
+    required String? href,
+    required String title,
+    required int level,
+  }) {
+    final target = href == null ? null : _resolveHref(directory, href);
+    final cleanTitle = cleanInlineText(title);
+    if (target == null || cleanTitle.isEmpty) return;
+    entries.add(
+      _NavigationEntry(
+        path: target,
+        anchor: _hrefAnchor(href!),
+        title: cleanTitle,
+        level: level < 0 ? 0 : level,
+      ),
+    );
+  }
+
+  static String? _hrefAnchor(String href) {
+    final separator = href.indexOf('#');
+    if (separator < 0 || separator == href.length - 1) return null;
+    final anchor = href.substring(separator + 1);
+    try {
+      return Uri.decodeComponent(anchor);
+    } on ArgumentError {
+      return anchor;
+    }
   }
 
   static String? _resolveHref(String baseDirectory, String href) {
@@ -300,6 +410,29 @@ class EpubService {
     return path.posix.normalize(withoutLeadingSlash);
   }
 
+  /// The HTML parser ignores XHTML's self-closing syntax on ordinary elements,
+  /// so `<b/>` would otherwise make the rest of the chapter bold.
+  static String _expandSelfClosingTags(String markup) {
+    return markup.replaceAllMapped(
+      RegExp(
+        r'<(title|script|style|a|abbr|b|big|cite|code|del|div|em|h[1-6]|i|ins|'
+        r'li|ol|p|pre|s|section|small|span|strike|strong|sub|sup|td|th|tt|u|ul)'
+        r'(\s(?:[^<>"\x27]|"[^"]*"|\x27[^\x27]*\x27)*?)?/>',
+        caseSensitive: false,
+      ),
+      (match) => '<${match[1]}${match[2] ?? ''}></${match[1]}>',
+    );
+  }
+
+  /// Keeps styles set on `<body>`, which its inner markup would lose.
+  static String _chapterMarkup(dom.Element body) {
+    final style = body.attributes['style'];
+    if (style == null) return body.innerHtml;
+    final wrapper = dom.Element.tag('div')..attributes['style'] = style;
+    body.reparentChildren(wrapper);
+    return wrapper.outerHtml;
+  }
+
   static String _decode(ArchiveFile file) {
     final bytes = file.content as List<int>;
     return utf8.decode(bytes, allowMalformed: true).replaceAll('\uFEFF', '');
@@ -309,6 +442,9 @@ class EpubService {
     try {
       return Uri.decodeComponent(Uri.parse(href).path);
     } on FormatException {
+      return href.split('#').first;
+    } on ArgumentError {
+      // Malformed percent escapes, such as a literal "100%.jpg".
       return href.split('#').first;
     }
   }
@@ -320,10 +456,6 @@ class EpubService {
     final extension = path.posix.extension(_hrefPath(href)).toLowerCase();
     return extension == '.xhtml' || extension == '.html' || extension == '.htm';
   }
-
-  static String _cleanInlineText(String value) {
-    return value.replaceAll(RegExp(r'\s+'), ' ').trim();
-  }
 }
 
 class EpubException implements Exception {
@@ -333,6 +465,136 @@ class EpubException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Loads the stylesheets and images that chapters refer to, once per book.
+class _EpubResources {
+  _EpubResources(Archive archive)
+    : _files = {
+        for (final file in archive.files)
+          if (file.isFile) EpubService._normalizeArchivePath(file.name): file,
+      };
+
+  final Map<String, ArchiveFile> _files;
+  final Map<String, EpubStylesheet> _stylesheets = {};
+  final Set<String> _unreadableImages = {};
+  int _dataImageCount = 0;
+  final Map<String, ReflowableImage> images = {};
+
+  void inlineStyles(dom.Document document, String directory) {
+    final stylesheets = <EpubStylesheet>[];
+    for (final element in document.querySelectorAll('link, style')) {
+      if (element.localName == 'style') {
+        stylesheets.add(EpubStylesheet.parse(element.text));
+        continue;
+      }
+      final relations = (element.attributes['rel'] ?? '').toLowerCase().split(
+        RegExp(r'\s+'),
+      );
+      if (!relations.contains('stylesheet') ||
+          relations.contains('alternate')) {
+        continue;
+      }
+      final href = element.attributes['href'];
+      final target = href == null
+          ? null
+          : EpubService._resolveHref(directory, href);
+      final file = target == null ? null : _files[target];
+      if (file == null) continue;
+      stylesheets.add(
+        _stylesheets.putIfAbsent(
+          target!,
+          () => EpubStylesheet.parse(EpubService._decode(file)),
+        ),
+      );
+    }
+    EpubStylesheet.inlineInto(document, stylesheets);
+  }
+
+  /// Points every image at its key in [images]. SVG wrappers, which many books
+  /// use for covers, are replaced by the bitmap that they contain.
+  void resolveImages(dom.Element body, String directory) {
+    for (final svg in body.querySelectorAll('svg')) {
+      final replacements = <dom.Element>[];
+      for (final image in svg.querySelectorAll('image')) {
+        // The key is a plain string or a namespaced `xlink:href`.
+        for (final attribute in image.attributes.entries) {
+          final name = attribute.key.toString();
+          if (name != 'href' && !name.endsWith(':href')) continue;
+          replacements.add(
+            dom.Element.tag('img')..attributes['src'] = attribute.value,
+          );
+          break;
+        }
+      }
+      final parent = svg.parentNode;
+      if (replacements.isEmpty || parent == null) continue;
+      for (final replacement in replacements) {
+        parent.insertBefore(replacement, svg);
+      }
+      svg.remove();
+    }
+
+    for (final image in body.querySelectorAll('img')) {
+      final source = image.attributes['src']?.trim();
+      if (source == null || source.isEmpty) continue;
+      if (source.startsWith('data:')) {
+        image.attributes['src'] = _addDataImage(source);
+        continue;
+      }
+      final target = EpubService._resolveHref(directory, source);
+      if (target == null) continue;
+      image.attributes['src'] = target;
+      loadImage(target);
+    }
+  }
+
+  ReflowableImage? loadImage(String target) {
+    if (!images.containsKey(target) && !_unreadableImages.contains(target)) {
+      final file = _files[target];
+      if (file == null || !_addImage(target, () => file.content)) {
+        _unreadableImages.add(target);
+      }
+    }
+    return images[target];
+  }
+
+  String _addDataImage(String source) {
+    final key = 'inline-image-${_dataImageCount++}';
+    _addImage(key, () => UriData.parse(source).contentAsBytes());
+    return key;
+  }
+
+  bool _addImage(String key, Uint8List Function() read) {
+    try {
+      final bytes = read();
+      final size = readImageSize(bytes);
+      if (size == null) return false;
+      images[key] = ReflowableImage(
+        bytes: bytes,
+        width: size.width,
+        height: size.height,
+      );
+      return true;
+    } on Object {
+      // One damaged image should not make the whole book unreadable.
+      return false;
+    }
+  }
+}
+
+class _NavigationEntry {
+  const _NavigationEntry({
+    required this.path,
+    required this.anchor,
+    required this.title,
+    required this.level,
+  });
+
+  final String path;
+  final String? anchor;
+  final String title;
+  final int level;
 }
 
 class _ManifestItem {

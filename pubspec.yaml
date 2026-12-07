@@ -81,3 +81,14 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  fonts:
+    - family: AtkinsonHyperlegible
+      fonts:
+        - asset: assets/fonts/Atkinson-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Atkinson-Bold.ttf
+          weight: 700
+    - family: Phosphor
+      fonts:
+        - asset: assets/fonts/phosphor/Phosphor-Bold.ttf

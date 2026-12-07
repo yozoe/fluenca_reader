@@ -1,8 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 
 import '../models/ebook.dart';
 import '../services/reading_progress_store.dart';
+import '../theme/app_icons.dart';
+import '../widgets/app_sheet.dart';
 
 class PdfReaderScreen extends StatefulWidget {
   const PdfReaderScreen({super.key, required this.book});
@@ -22,6 +26,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   int? _pendingRestoredPage;
   bool _progressRestored = false;
   double _zoom = 1;
+  double? _sliderPage;
 
   Future<ReadingProgressStore> _store() async {
     return _progressStore ??= ReadingProgressStore.create();
@@ -76,38 +81,11 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   }
 
   Future<void> _showPagePicker() async {
-    final textController = TextEditingController(text: '$_currentPage');
-    final page = await showDialog<int>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('跳转到页面'),
-        content: TextField(
-          controller: textController,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(
-            labelText: '页码',
-            helperText: '范围：1–$_totalPages',
-          ),
-          onSubmitted: (value) {
-            final parsed = int.tryParse(value);
-            if (parsed != null) Navigator.pop(context, parsed);
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(context, int.tryParse(textController.text)),
-            child: const Text('跳转'),
-          ),
-        ],
-      ),
+    final page = await showAppSheet<int>(
+      context,
+      builder: (_) =>
+          _PagePicker(currentPage: _currentPage, totalPages: _totalPages),
     );
-    textController.dispose();
     if (page != null && page >= 1 && page <= _totalPages) {
       _controller.jumpToPage(page);
     }
@@ -124,38 +102,24 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.book.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            if (_totalPages > 0)
-              Text(
-                '第 $_currentPage / $_totalPages 页',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-          ],
+        titleSpacing: 4,
+        title: Text(
+          widget.book.displayName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.titleMedium,
         ),
         actions: [
           IconButton(
             onPressed: _zoom > 0.75 ? () => _changeZoom(-0.25) : null,
             tooltip: '缩小',
-            icon: const Icon(Icons.zoom_out_rounded),
+            icon: const Icon(AppIcons.minus),
           ),
           IconButton(
             onPressed: _zoom < 3 ? () => _changeZoom(0.25) : null,
             tooltip: '放大',
-            icon: const Icon(Icons.zoom_in_rounded),
+            icon: const Icon(AppIcons.add),
           ),
-          if (_totalPages > 0)
-            IconButton(
-              onPressed: _showPagePicker,
-              tooltip: '跳转页面',
-              icon: const Icon(Icons.find_in_page_outlined),
-            ),
         ],
       ),
       body: SfPdfViewer.file(
@@ -185,44 +149,139 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           _queueProgressSave();
         },
       ),
-      bottomNavigationBar: _totalPages == 0
-          ? null
-          : Material(
-              color: Theme.of(context).colorScheme.surfaceContainer,
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
+      bottomNavigationBar: _totalPages == 0 ? null : _buildBottomBar(context),
+    );
+  }
+
+  Widget _buildBottomBar(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final shownPage = _sliderPage?.round() ?? _currentPage;
+    return Material(
+      color: colors.surface,
+      shape: Border(top: BorderSide(color: colors.outlineVariant)),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    onPressed: _currentPage > 1
+                        ? _controller.previousPage
+                        : null,
+                    tooltip: '上一页',
+                    icon: const Icon(AppIcons.back, size: 20),
                   ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        onPressed: _currentPage > 1
-                            ? _controller.previousPage
-                            : null,
-                        tooltip: '上一页',
-                        icon: const Icon(Icons.chevron_left_rounded),
+                  Expanded(
+                    child: Slider(
+                      value: (_sliderPage ?? _currentPage.toDouble()).clamp(
+                        1,
+                        _totalPages.toDouble(),
                       ),
-                      Expanded(
-                        child: Text(
-                          '$_currentPage / $_totalPages',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: _currentPage < _totalPages
-                            ? _controller.nextPage
-                            : null,
-                        tooltip: '下一页',
-                        icon: const Icon(Icons.chevron_right_rounded),
-                      ),
-                    ],
+                      min: 1,
+                      max: math.max(2, _totalPages).toDouble(),
+                      semanticFormatterCallback: (value) =>
+                          '第 ${value.round()} 页',
+                      onChanged: _totalPages > 1
+                          ? (value) => setState(() => _sliderPage = value)
+                          : null,
+                      onChangeEnd: (value) {
+                        setState(() => _sliderPage = null);
+                        _controller.jumpToPage(value.round());
+                      },
+                    ),
                   ),
+                  IconButton(
+                    onPressed: _currentPage < _totalPages
+                        ? _controller.nextPage
+                        : null,
+                    tooltip: '下一页',
+                    icon: const Icon(AppIcons.forward, size: 20),
+                  ),
+                ],
+              ),
+              Tooltip(
+                message: '跳转页面',
+                child: TextButton(
+                  onPressed: _showPagePicker,
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors.onSurfaceVariant,
+                  ),
+                  child: Text('$shownPage / $_totalPages 页'),
                 ),
               ),
-            ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PagePicker extends StatefulWidget {
+  const _PagePicker({required this.currentPage, required this.totalPages});
+
+  final int currentPage;
+  final int totalPages;
+
+  @override
+  State<_PagePicker> createState() => _PagePickerState();
+}
+
+class _PagePickerState extends State<_PagePicker> {
+  late final _controller = TextEditingController(text: '${widget.currentPage}')
+    ..selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: '${widget.currentPage}'.length,
+    );
+  bool _invalid = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final page = int.tryParse(_controller.text.trim());
+    if (page == null || page < 1 || page > widget.totalPages) {
+      setState(() => _invalid = true);
+      return;
+    }
+    Navigator.pop(context, page);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final range = '1–${widget.totalPages}';
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: AppSheet(
+        title: '跳转到页面',
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _controller,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  helperText: '范围：$range',
+                  errorText: _invalid ? '请输入 $range 之间的页码' : null,
+                ),
+                onSubmitted: (_) => _submit(),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _submit, child: const Text('跳转')),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

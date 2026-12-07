@@ -8,6 +8,9 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:path/path.dart' as path;
 
 import '../models/ebook.dart';
+import 'chapter_title.dart';
+import 'image_size.dart';
+import 'mobi_index.dart';
 
 class MobiService {
   const MobiService({
@@ -172,19 +175,89 @@ class MobiService {
       }
       if (textBytes.isEmpty) throw const MobiException('MOBI 中没有可阅读文本');
 
-      final markup = _decodeText(textBytes, encoding).replaceAll('\u0000', '');
-      final chapters = _extractChapters(
-        markup,
-        textBytes: textBytes,
-        encoding: encoding,
-        bookTitle: title,
-        maxChapters: maxChapters,
+      // KF8 stores its resources and navigation differently.
+      final isClassic = _uint32(record0, 36) < 8;
+      final images = _MobiImages(
+        firstRecord: isClassic ? _uint32(record0, 108) : 0xffffffff,
+        recordCount: recordOffsets.length,
+        record: (index) => _record(bytes, recordOffsets, index),
       );
+      final navigation = isClassic && encoding != _utf16
+          ? _readNavigation(
+              textBytes,
+              encoding: encoding,
+              indexRecord: mobiHeaderLength >= 232
+                  ? _uint32(record0, 244)
+                  : 0xffffffff,
+              recordCount: recordOffsets.length,
+              record: (index) => _record(bytes, recordOffsets, index),
+            )
+          : const <MobiIndexEntry>[];
+
+      var (:chapters, :toc) = navigation.isEmpty
+          ? (
+              chapters: _extractChapters(
+                _decodeText(textBytes, encoding).replaceAll('\u0000', ''),
+                textBytes: textBytes,
+                encoding: encoding,
+                bookTitle: title,
+                maxChapters: maxChapters,
+                images: images,
+              ),
+              toc: const <ReflowableTocEntry>[],
+            )
+          : _extractNavigatedChapters(
+              textBytes,
+              encoding: encoding,
+              navigation: navigation,
+              bookTitle: title,
+              maxChapters: maxChapters,
+              images: images,
+            );
       if (chapters.isEmpty) {
         throw const MobiException('MOBI 中没有可阅读章节');
       }
 
-      return ReflowableBook(title: title, author: author, chapters: chapters);
+      // The cover is usually not part of the text.
+      final coverOffset = metadata[201]?.firstOrNull;
+      final cover = coverOffset == null || coverOffset.length != 4
+          ? null
+          : images.load(_uint32(coverOffset, 0) + 1);
+      if (cover != null && !chapters.first.html.contains('src="$cover"')) {
+        chapters = [
+          ReflowableChapter(
+            title: '封面',
+            html: '<img src="$cover">',
+            order: 0,
+            showsTitle: false,
+          ),
+          for (final chapter in chapters)
+            ReflowableChapter(
+              title: chapter.title,
+              html: chapter.html,
+              order: chapter.order + 1,
+              showsTitle: chapter.showsTitle,
+            ),
+        ];
+        toc = [
+          for (final entry in toc)
+            ReflowableTocEntry(
+              title: entry.title,
+              chapterIndex: entry.chapterIndex + 1,
+              anchor: entry.anchor,
+              level: entry.level,
+            ),
+        ];
+      }
+
+      return ReflowableBook(
+        title: title,
+        author: author,
+        chapters: chapters,
+        toc: toc,
+        images: images.loaded,
+        cover: images.loaded[cover],
+      );
     } on MobiException {
       rethrow;
     } on FormatException catch (error) {
@@ -379,7 +452,7 @@ class MobiService {
   static String _decodeText(Uint8List bytes, int encoding) {
     return switch (encoding) {
       1252 => String.fromCharCodes(bytes.map(_windows1252CodePoint)),
-      65002 => _decodeUtf16(bytes),
+      _utf16 => _decodeUtf16(bytes),
       _ => utf8.decode(bytes, allowMalformed: true),
     };
   }
@@ -444,20 +517,202 @@ class MobiService {
     return String.fromCharCodes(codeUnits);
   }
 
+  static const _utf16 = 65002;
+  static final _pageBreak = RegExp(
+    r'<(?:mbp:)?pagebreak\b[^>]*?/?>',
+    caseSensitive: false,
+  );
+
+  /// Reads the navigation index or, in books without one, the contents page
+  /// that the guide refers to.
+  static List<MobiIndexEntry> _readNavigation(
+    Uint8List textBytes, {
+    required int encoding,
+    required int indexRecord,
+    required int recordCount,
+    required Uint8List Function(int index) record,
+  }) {
+    var entries = const <MobiIndexEntry>[];
+    if (indexRecord > 0 && indexRecord < recordCount) {
+      try {
+        entries = readMobiNavigation(
+          indexRecord: indexRecord,
+          record: record,
+          decode: (bytes) => _decodeText(bytes, encoding),
+        );
+      } on Object {
+        // A damaged index should not make the text unreadable.
+      }
+    }
+    if (entries.isEmpty) entries = _readContentsPage(textBytes, encoding);
+    return [
+      for (final entry in entries)
+        if (entry.position < textBytes.length)
+          if (_cleanMetadata(entry.title) case final title?)
+            MobiIndexEntry(
+              position: entry.position,
+              title: cleanInlineText(title),
+              level: entry.level,
+            ),
+    ];
+  }
+
+  static List<MobiIndexEntry> _readContentsPage(
+    Uint8List textBytes,
+    int encoding,
+  ) {
+    // Latin-1 maps every byte to one character, which keeps positions intact.
+    final text = latin1.decode(textBytes);
+    for (final reference in RegExp(
+      r'<reference\b[^>]*>',
+      caseSensitive: false,
+    ).allMatches(text)) {
+      final tag = reference[0]!.toLowerCase();
+      if (!RegExp(r'\btype\s*=\s*["\x27]?toc\b').hasMatch(tag)) continue;
+      final start = int.tryParse(
+        RegExp(r'\bfilepos\s*=\s*["\x27]?(\d+)').firstMatch(tag)?[1] ?? '',
+      );
+      if (start == null || start >= textBytes.length) continue;
+      final end = _pageBreak
+          .allMatches(text, _contentStart(text, start))
+          .firstOrNull
+          ?.start;
+      final page = html_parser.parse(
+        _decodeText(
+          Uint8List.sublistView(textBytes, start, end ?? textBytes.length),
+          encoding,
+        ),
+      );
+      final entries = [
+        for (final link in page.querySelectorAll('a[filepos]'))
+          if (int.tryParse(link.attributes['filepos']!.trim())
+              case final position? when position >= 0)
+            MobiIndexEntry(position: position, title: link.text),
+      ];
+      if (entries.length > 1) return entries;
+    }
+    return const [];
+  }
+
+  /// Moves [position] out of a tag that it points into, and past page breaks, so
+  /// that it belongs to the content that readers see there.
+  static int _contentStart(String text, int position) {
+    var start = position;
+    if (start > 0) {
+      final open = text.lastIndexOf('<', start - 1);
+      if (open > text.lastIndexOf('>', start - 1)) start = open;
+    }
+    final skipped = RegExp(
+      r'(?:\s|</[a-z:]+\s*>|<(?:mbp:)?pagebreak\b[^>]*>)*',
+      caseSensitive: false,
+    ).matchAsPrefix(text, start);
+    start = skipped?.end ?? start;
+    // Do not split a UTF-8 character.
+    while (start > 0 &&
+        start < text.length &&
+        text.codeUnitAt(start) & 0xc0 == 0x80 &&
+        text.codeUnitAt(start - 1) >= 0x80) {
+      start--;
+    }
+    return start;
+  }
+
+  static ({List<ReflowableChapter> chapters, List<ReflowableTocEntry> toc})
+  _extractNavigatedChapters(
+    Uint8List textBytes, {
+    required int encoding,
+    required List<MobiIndexEntry> navigation,
+    required String bookTitle,
+    required int maxChapters,
+    required _MobiImages images,
+  }) {
+    final text = latin1.decode(textBytes);
+    final positions = [
+      for (final entry in navigation) _contentStart(text, entry.position),
+    ];
+    final titles = <int, String>{};
+    for (final (index, entry) in navigation.indexed) {
+      titles.putIfAbsent(positions[index], () => entry.title);
+    }
+    final anchors = titles.keys.toList()..sort();
+
+    var starts = [
+      0,
+      for (final pageBreak in _pageBreak.allMatches(text)) pageBreak.end,
+    ];
+    if (starts.length == 1) starts = {0, ...anchors}.toList()..sort();
+
+    final sources = <_MobiChapterSource>[];
+    var nextAnchor = 0;
+    for (final (index, start) in starts.indexed) {
+      final end = index + 1 < starts.length
+          ? starts[index + 1]
+          : textBytes.length;
+      final markup = BytesBuilder(copy: false);
+      final chapterAnchors = <int>[];
+      var copied = start;
+      while (nextAnchor < anchors.length &&
+          (anchors[nextAnchor] < end || index + 1 == starts.length)) {
+        final anchor = anchors[nextAnchor++];
+        markup
+          ..add(Uint8List.sublistView(textBytes, copied, anchor))
+          ..add(ascii.encode('<a id="${_anchorId(anchor)}"></a>'));
+        copied = anchor;
+        chapterAnchors.add(anchor);
+      }
+      markup.add(Uint8List.sublistView(textBytes, copied, end));
+      sources.add(
+        _MobiChapterSource(
+          markup: _decodeText(
+            markup.takeBytes(),
+            encoding,
+          ).replaceAll('\u0000', '').replaceAll(_pageBreak, ''),
+          anchors: chapterAnchors,
+        ),
+      );
+    }
+
+    final chapterIndexes = <int, int>{};
+    final chapters = _chaptersFromSources(
+      sources,
+      bookTitle: bookTitle,
+      maxChapters: maxChapters,
+      images: images,
+      tocTitles: titles,
+      chapterIndexes: chapterIndexes,
+    );
+    return (
+      chapters: chapters,
+      toc: [
+        for (final (index, entry) in navigation.indexed)
+          if (chapterIndexes[positions[index]] case final chapterIndex?
+              when chapterIndex < chapters.length)
+            ReflowableTocEntry(
+              title: entry.title,
+              chapterIndex: chapterIndex,
+              anchor: _anchorId(positions[index]),
+              level: entry.level,
+            ),
+      ],
+    );
+  }
+
+  static String _anchorId(int position) => 'filepos$position';
+
   static List<ReflowableChapter> _extractChapters(
     String markup, {
     required Uint8List textBytes,
     required int encoding,
     required String bookTitle,
     required int maxChapters,
+    required _MobiImages images,
   }) {
-    final chunks = markup.split(
-      RegExp(r'<(?:mbp:)?pagebreak\b[^>]*?/?>', caseSensitive: false),
-    );
+    final chunks = markup.split(_pageBreak);
     final pageBreakChapters = _chaptersFromSources(
       chunks.map((chunk) => _MobiChapterSource(markup: chunk)),
       bookTitle: bookTitle,
       maxChapters: maxChapters,
+      images: images,
     );
     if (pageBreakChapters.length > 1) return pageBreakChapters;
 
@@ -467,6 +722,7 @@ class MobiService {
       encoding: encoding,
       bookTitle: bookTitle,
       maxChapters: maxChapters,
+      images: images,
     );
     return fileposChapters.isEmpty ? pageBreakChapters : fileposChapters;
   }
@@ -477,6 +733,7 @@ class MobiService {
     required int encoding,
     required String bookTitle,
     required int maxChapters,
+    required _MobiImages images,
   }) {
     final document = html_parser.parse(markup);
     var navigationAnchors = document.querySelectorAll('a[filepos]');
@@ -557,6 +814,7 @@ class MobiService {
       sources,
       bookTitle: bookTitle,
       maxChapters: maxChapters,
+      images: images,
     );
   }
 
@@ -570,40 +828,85 @@ class MobiService {
     return body.text.replaceAll(RegExp(r'\s+'), ' ').trim().isNotEmpty;
   }
 
+  /// [tocTitles] holds the contents titles by text position. The index of the
+  /// chapter that each of them ends up in is added to [chapterIndexes].
   static List<ReflowableChapter> _chaptersFromSources(
     Iterable<_MobiChapterSource> sources, {
     required String bookTitle,
     required int maxChapters,
+    required _MobiImages images,
+    Map<int, String> tocTitles = const {},
+    Map<int, int>? chapterIndexes,
   }) {
     final chapters = <ReflowableChapter>[];
+    String? continuedTitle;
     for (final source in sources) {
-      final document = html_parser.parse(source.markup);
+      // Anchors in an empty section lead to the chapter after it.
+      for (final anchor in source.anchors) {
+        chapterIndexes?[anchor] = chapters.length;
+      }
+      final document = html_parser.parse(
+        // HTML parsers read "</br>" as a second line break.
+        source.markup.replaceAll(RegExp(r'</br\s*>', caseSensitive: false), ''),
+      );
       final body = document.body;
       if (body == null) continue;
       for (final hidden in body.querySelectorAll('script, style')) {
         hidden.remove();
       }
+      var hasImage = false;
+      for (final image in body.querySelectorAll('img[recindex]')) {
+        final number = int.tryParse(image.attributes['recindex']!.trim());
+        final key = number == null ? null : images.load(number);
+        if (key == null) continue;
+        image.attributes['src'] = key;
+        hasImage = true;
+      }
       final readableText = (body.text)
           .replaceAll('\u00a0', ' ')
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
-      if (readableText.isEmpty) continue;
+      if (readableText.isEmpty && !hasImage) continue;
       if (chapters.length >= maxChapters) {
         throw MobiException('MOBI 章节数量过多（最大 $maxChapters 章）');
       }
 
-      final heading = body.querySelector('h1, h2, h3');
-      final headingText = heading?.text.replaceAll(RegExp(r'\s+'), ' ').trim();
-      final suggestedTitle = source.suggestedTitle?.trim();
+      final fallbackTitle = chapters.isEmpty
+          ? bookTitle
+          : '第 ${chapters.length + 1} 节';
+      final String title;
+      final bool showsTitle;
+      if (tocTitles.isNotEmpty) {
+        final firstAnchor = source.anchors.firstOrNull;
+        (:title, :showsTitle) = resolveChapterTitle(
+          body,
+          hasToc: true,
+          firstEntry: firstAnchor == null
+              ? null
+              : (
+                  title: tocTitles[firstAnchor]!,
+                  anchor: _anchorId(firstAnchor),
+                ),
+          continuedTitle: continuedTitle,
+          fallbacks: [fallbackTitle],
+        );
+        if (source.anchors.isNotEmpty) {
+          continuedTitle = tocTitles[source.anchors.last];
+        }
+      } else {
+        title = [
+          source.suggestedTitle?.trim() ?? '',
+          cleanInlineText(body.querySelector('h1, h2, h3')?.text ?? ''),
+          fallbackTitle,
+        ].firstWhere((candidate) => candidate.isNotEmpty);
+        showsTitle = true;
+      }
       chapters.add(
         ReflowableChapter(
-          title: suggestedTitle != null && suggestedTitle.isNotEmpty
-              ? suggestedTitle
-              : headingText == null || headingText.isEmpty
-              ? (chapters.isEmpty ? bookTitle : '第 ${chapters.length + 1} 节')
-              : headingText,
+          title: title,
           html: body.innerHtml,
           order: chapters.length,
+          showsTitle: showsTitle,
         ),
       );
     }
@@ -641,10 +944,50 @@ class MobiService {
 }
 
 class _MobiChapterSource {
-  const _MobiChapterSource({required this.markup, this.suggestedTitle});
+  const _MobiChapterSource({
+    required this.markup,
+    this.suggestedTitle,
+    this.anchors = const [],
+  });
 
   final String markup;
   final String? suggestedTitle;
+
+  /// Text positions of the contents entries in this source, in order.
+  final List<int> anchors;
+}
+
+/// Loads the images that the text refers to by number.
+class _MobiImages {
+  _MobiImages({
+    required this.firstRecord,
+    required this.recordCount,
+    required this.record,
+  });
+
+  final int firstRecord;
+  final int recordCount;
+  final Uint8List Function(int index) record;
+  final Map<String, ReflowableImage> loaded = {};
+
+  /// Returns the image's key in [loaded], or null if it cannot be displayed.
+  /// Numbers start at 1.
+  String? load(int number) {
+    final index = firstRecord + number - 1;
+    if (number < 1 || firstRecord < 1 || index >= recordCount) return null;
+    final key = 'mobi-image-$number';
+    if (loaded.containsKey(key)) return key;
+    // Copy the record, so that the book does not keep the whole file in memory.
+    final bytes = Uint8List.fromList(record(index));
+    final size = readImageSize(bytes);
+    if (size == null) return null;
+    loaded[key] = ReflowableImage(
+      bytes: bytes,
+      width: size.width,
+      height: size.height,
+    );
+    return key;
+  }
 }
 
 class MobiException implements Exception {

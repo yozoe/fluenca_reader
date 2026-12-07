@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:fluenca_reader/src/models/ebook.dart';
+import 'package:fluenca_reader/src/reader/content_parser.dart';
 import 'package:fluenca_reader/src/services/ebook_library_service.dart';
 import 'package:fluenca_reader/src/services/epub_service.dart';
 import 'package:fluenca_reader/src/services/mobi_service.dart';
@@ -14,6 +15,8 @@ void main() {
   final epub = File(
     '$fixtureDirectory/Harry Potter and the Goblet of - J.K. Rowling.epub',
   );
+  final stories = File('$fixtureDirectory/pg3090-images-3.epub');
+  final storiesMobi = File('$fixtureDirectory/pg3090-images.mobi');
   final mobi = File('$fixtureDirectory/Call+Me+by+Your+Name.mobi');
 
   test('recognizes the real PDF fixture', () async {
@@ -35,6 +38,52 @@ void main() {
       expect(book.chapters.every((chapter) => chapter.html.isNotEmpty), isTrue);
     },
     skip: _skipWhenMissing(epub),
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+
+  test(
+    'finds every contents entry of a book with several stories per file',
+    () async {
+      final book = await const EpubService().parseFile(stories.path);
+      final contents = [
+        for (final chapter in book.chapters)
+          parseChapterContent(chapter, book.images),
+      ];
+
+      expect(book.toc.length, greaterThan(book.chapters.length));
+      for (final entry in book.toc) {
+        final anchors = contents[entry.chapterIndex].anchors;
+        final isDisplayedTitle =
+            book.chapters[entry.chapterIndex].showsTitle &&
+            book.chapters[entry.chapterIndex].title == entry.title;
+        expect(
+          entry.anchor == null ||
+              isDisplayedTitle ||
+              anchors.containsKey(entry.anchor),
+          isTrue,
+          reason: '${entry.title} (#${entry.anchor})',
+        );
+      }
+    },
+    skip: _skipWhenMissing(stories),
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+
+  test(
+    'reads the same contents from the MOBI edition of the stories',
+    () async {
+      final epubBook = await const EpubService().parseFile(stories.path);
+      final book = await const MobiService().parseFile(storiesMobi.path);
+
+      expect(
+        book.toc.map((entry) => entry.title),
+        epubBook.toc.map((entry) => entry.title),
+      );
+      expect(book.images, hasLength(epubBook.images.length));
+    },
+    skip: stories.existsSync()
+        ? _skipWhenMissing(storiesMobi)
+        : _skipWhenMissing(stories),
     timeout: const Timeout(Duration(minutes: 1)),
   );
 

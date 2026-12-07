@@ -27,11 +27,12 @@ void main() {
       chapter: 3,
       offset: 4280,
       totalChapters: 12,
-      fontSize: 19,
+      fraction: 0.27,
     );
 
     expect(store.reflowableChapter(EbookType.mobi, 'book.mobi'), 3);
     expect(store.reflowableOffset(EbookType.mobi, 'book.mobi'), 4280);
     expect(store.reflowableTotalChapters(EbookType.mobi, 'book.mobi'), 12);
+    expect(store.readFraction(EbookType.mobi, 'book.mobi'), 0.27);
   });
 }
