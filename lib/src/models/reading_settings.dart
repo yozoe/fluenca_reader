@@ -2,7 +2,8 @@ enum ReadingTheme { dark, paper, light }
 
 enum ReadingFont { sans, serif }
 
-/// How books are displayed. Shared by all reflowable books.
+/// How books are displayed. Shared by all books, though only [theme] applies to
+/// those with a fixed layout.
 class ReadingSettings {
   const ReadingSettings({
     this.fontSize = 17,

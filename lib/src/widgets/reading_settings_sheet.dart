@@ -17,10 +17,14 @@ class ReadingSettingsSheet extends StatelessWidget {
     super.key,
     required this.settings,
     required this.onChanged,
+    this.hasTextOptions = true,
   });
 
   final ValueListenable<ReadingSettings> settings;
   final ValueChanged<ReadingSettings> onChanged;
+
+  /// False for books that come with a fixed layout.
+  final bool hasTextOptions;
 
   // Two taps can arrive within one frame, so start from the latest value.
   void _change({
@@ -52,30 +56,32 @@ class ReadingSettingsSheet extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
             child: Column(
               children: [
-                _SettingRow(label: '字号', child: _buildFontSize(settings)),
-                _SettingRow(
-                  label: '行距',
-                  child: _Choices(
-                    value: settings.lineHeight,
-                    options: {
-                      ReadingSettings.lineHeights.compact: '紧凑',
-                      ReadingSettings.lineHeights.normal: '标准',
-                      ReadingSettings.lineHeights.relaxed: '宽松',
-                    },
-                    onSelected: (value) => _change(lineHeight: value),
+                if (hasTextOptions) ...[
+                  _SettingRow(label: '字号', child: _buildFontSize(settings)),
+                  _SettingRow(
+                    label: '行距',
+                    child: _Choices(
+                      value: settings.lineHeight,
+                      options: {
+                        ReadingSettings.lineHeights.compact: '紧凑',
+                        ReadingSettings.lineHeights.normal: '标准',
+                        ReadingSettings.lineHeights.relaxed: '宽松',
+                      },
+                      onSelected: (value) => _change(lineHeight: value),
+                    ),
                   ),
-                ),
-                _SettingRow(
-                  label: '字体',
-                  child: _Choices(
-                    value: settings.font,
-                    options: const {
-                      ReadingFont.sans: '无衬线',
-                      ReadingFont.serif: '衬线',
-                    },
-                    onSelected: (value) => _change(font: value),
+                  _SettingRow(
+                    label: '字体',
+                    child: _Choices(
+                      value: settings.font,
+                      options: const {
+                        ReadingFont.sans: '无衬线',
+                        ReadingFont.serif: '衬线',
+                      },
+                      onSelected: (value) => _change(font: value),
+                    ),
                   ),
-                ),
+                ],
                 _SettingRow(
                   label: '背景',
                   child: _Choices(

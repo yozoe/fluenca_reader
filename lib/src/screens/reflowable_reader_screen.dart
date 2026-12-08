@@ -17,6 +17,8 @@ import '../services/book_layout_store.dart';
 import '../services/reading_progress_store.dart';
 import '../theme/app_icons.dart';
 import '../widgets/app_sheet.dart';
+import '../widgets/contents_sheet.dart';
+import '../widgets/reader_controls.dart';
 import '../widgets/reading_settings_sheet.dart';
 
 /// A place in the book that does not depend on the page layout.
@@ -547,16 +549,25 @@ class _ReflowableReaderScreenState extends State<ReflowableReaderScreen> {
   // Sheets
 
   Future<void> _showContents(BuildContext context) async {
-    final selected = await showAppSheet<ReflowableTocEntry>(
+    final selected = await showAppSheet<int>(
       context,
-      builder: (context) => _ContentsSheet(
-        entries: _toc,
+      builder: (context) => ContentsSheet(
+        entries: [
+          for (final (index, entry) in _toc.indexed)
+            (
+              title: entry.title,
+              level: entry.level,
+              page: switch (_layout?.tocPages[index]) {
+                null => null,
+                final page => page + 1,
+              },
+            ),
+        ],
         currentIndex: _entryOnPage(_currentPage),
-        pages: _layout?.tocPages,
       ),
     );
     if (selected == null || !mounted) return;
-    _jumpTo(_positionOf(selected));
+    _jumpTo(_positionOf(_toc[selected]));
     setState(() => _showControls = false);
   }
 
@@ -670,19 +681,30 @@ class _ReflowableReaderScreenState extends State<ReflowableReaderScreen> {
           right: margins.right,
           bottom: safeArea.bottom,
           height: _footerHeight,
-          child: _buildFooter(theme),
+          child: ReaderFooter(
+            title: _entryTitle(_entryOnPage(_currentPage)),
+            progress: switch (_layout) {
+              null => _percentage(_fractionOf(_position)),
+              final layout => '${_currentPage + 1} / ${layout.pageCount} 页',
+            },
+            controlsVisible: _showControls,
+            onTap: _toggleControls,
+          ),
         ),
         Align(
           alignment: Alignment.topCenter,
-          child: _Reveal(
+          child: Reveal(
             visible: _showControls,
             hiddenOffset: const Offset(0, -1),
-            child: _buildTopBar(theme),
+            child: ReaderTopBar(
+              title: widget.content.title,
+              author: widget.content.author,
+            ),
           ),
         ),
         Align(
           alignment: Alignment.bottomCenter,
-          child: _Reveal(
+          child: Reveal(
             visible: _showControls,
             hiddenOffset: const Offset(0, 1),
             child: _buildBottomBar(context),
@@ -725,88 +747,7 @@ class _ReflowableReaderScreenState extends State<ReflowableReaderScreen> {
   }
 
   /// Always visible. Screen readers use it to reach the controls.
-  Widget _buildFooter(ThemeData theme) {
-    final style = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-    return Semantics(
-      container: true,
-      button: true,
-      onTapHint: _showControls ? '隐藏工具栏' : '显示工具栏',
-      onTap: _toggleControls,
-      child: IgnorePointer(
-        child: MediaQuery.withClampedTextScaling(
-          maxScaleFactor: 1.5,
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _entryTitle(_entryOnPage(_currentPage)),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: style,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Text(
-                switch (_layout) {
-                  null => _percentage(_fractionOf(_position)),
-                  final layout => '${_currentPage + 1} / ${layout.pageCount} 页',
-                },
-                key: const Key('reader-page-indicator'),
-                style: style,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   String _percentage(double fraction) => '${(fraction * 100).floor()}%';
-
-  Widget _buildTopBar(ThemeData theme) {
-    return _ControlBar(
-      border: Border(
-        bottom: BorderSide(color: theme.colorScheme.outlineVariant),
-      ),
-      child: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 20, 8),
-          child: Row(
-            children: [
-              const BackButton(),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.content.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      widget.content.author,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   Widget _buildBottomBar(BuildContext context) {
     final theme = Theme.of(context);
@@ -836,7 +777,7 @@ class _ReflowableReaderScreenState extends State<ReflowableReaderScreen> {
     final page = _pageAt(_currentPage);
     final previousEntry = _lastEntryBefore(page.chapterIndex, page.startOffset);
     final nextEntry = _entryOnPage(_currentPage) + 1;
-    return _ControlBar(
+    return ControlBar(
       border: Border(top: BorderSide(color: colors.outlineVariant)),
       child: SafeArea(
         top: false,
@@ -900,17 +841,17 @@ class _ReflowableReaderScreenState extends State<ReflowableReaderScreen> {
               ),
               Row(
                 children: [
-                  _ControlButton(
+                  ControlButton(
                     icon: AppIcons.contents,
                     label: '目录',
                     onPressed: () => _showContents(context),
                   ),
-                  _ControlButton(
+                  ControlButton(
                     icon: AppIcons.undo,
                     label: '返回原处',
                     onPressed: _returnPosition == null ? null : _returnFromJump,
                   ),
-                  _ControlButton(
+                  ControlButton(
                     icon: AppIcons.textSize,
                     label: '显示设置',
                     onPressed: () => _showSettings(context),
@@ -918,195 +859,6 @@ class _ReflowableReaderScreenState extends State<ReflowableReaderScreen> {
                 ],
               ),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Slides the controls in and out without moving the text.
-class _Reveal extends StatelessWidget {
-  const _Reveal({
-    required this.visible,
-    required this.hiddenOffset,
-    required this.child,
-  });
-
-  final bool visible;
-  final Offset hiddenOffset;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      ignoring: !visible,
-      child: ExcludeFocus(
-        excluding: !visible,
-        child: ExcludeSemantics(
-          excluding: !visible,
-          child: AnimatedSlide(
-            offset: visible ? Offset.zero : hiddenOffset,
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
-            child: child,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ControlBar extends StatelessWidget {
-  const _ControlBar({required this.border, required this.child});
-
-  final Border border;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Theme.of(context).colorScheme.surface,
-      shape: border,
-      child: SizedBox(width: double.infinity, child: child),
-    );
-  }
-}
-
-class _ControlButton extends StatelessWidget {
-  const _ControlButton({
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final color = onPressed == null
-        ? colors.onSurface.withValues(alpha: 0.32)
-        : colors.onSurface;
-    return Expanded(
-      child: Semantics(
-        button: true,
-        enabled: onPressed != null,
-        child: InkWell(
-          onTap: onPressed,
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 22, color: color),
-                const SizedBox(height: 4),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: color),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ContentsSheet extends StatefulWidget {
-  const _ContentsSheet({
-    required this.entries,
-    required this.currentIndex,
-    required this.pages,
-  });
-
-  final List<ReflowableTocEntry> entries;
-  final int currentIndex;
-
-  /// The page of each entry, counted from 0. Null while the book is still
-  /// being laid out.
-  final List<int>? pages;
-
-  @override
-  State<_ContentsSheet> createState() => _ContentsSheetState();
-}
-
-class _ContentsSheetState extends State<_ContentsSheet> {
-  ScrollController? _scrollController;
-
-  @override
-  void dispose() {
-    _scrollController?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    // Room for two lines. The fixed height makes long lists open in place.
-    final itemHeight = math.max(
-      52.0,
-      MediaQuery.textScalerOf(context).scale(14) * 1.35 * 2 + 12,
-    );
-    // Open near the current entry, with a few earlier ones visible.
-    _scrollController ??= ScrollController(
-      initialScrollOffset: math.max(0, widget.currentIndex - 3) * itemHeight,
-    );
-    return AppSheet(
-      title: '目录',
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.7,
-        child: Scrollbar(
-          controller: _scrollController,
-          child: ListView.builder(
-            controller: _scrollController,
-            padding: const EdgeInsets.only(bottom: 12),
-            itemExtent: itemHeight,
-            itemCount: widget.entries.length,
-            itemBuilder: (context, index) {
-              final entry = widget.entries[index];
-              final selected = index == widget.currentIndex;
-              final page = widget.pages?[index];
-              return ListTile(
-                selected: selected,
-                selectedTileColor: colors.primary.withValues(alpha: 0.1),
-                minVerticalPadding: 0,
-                contentPadding: EdgeInsetsDirectional.only(
-                  start: 20 + 16.0 * math.min(entry.level, 4),
-                  end: 20,
-                ),
-                title: Text(
-                  entry.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1.35,
-                    fontWeight: selected || entry.level == 0
-                        ? FontWeight.w700
-                        : FontWeight.w400,
-                  ),
-                ),
-                trailing: page == null
-                    ? null
-                    : Text(
-                        '${page + 1}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: selected
-                              ? colors.primary
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
-                onTap: () => Navigator.pop(context, entry),
-              );
-            },
           ),
         ),
       ),

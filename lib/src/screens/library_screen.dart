@@ -132,7 +132,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => book.type == EbookType.pdf
-            ? PdfReaderScreen(book: book)
+            ? PdfReaderScreen(
+                book: book,
+                title: _titleOf(book),
+                author: _metadata[book.file.path]?.author,
+              )
             : BookOpeningScreen(
                 book: book,
                 title: _titleOf(book),

@@ -13,7 +13,7 @@ Fluenca Reader 是从 Fluenca 主应用拆分出来的独立 Flutter 电子书�
 - EPUB、MOBI 点按或滑动翻页、进度条跳转、文本选择和阅读进度保存
 - EPUB、MOBI 字号、行距、字体和背景（深色、纸张、浅色）设置
 - 无 DRM MOBI 6/7 元数据、PalmDOC 文本解压、pagebreak/filepos 章节、目录索引、图片与封面
-- PDF 文本选择、缩放、页码跳转和阅读进度保存
+- PDF 目录、文本选择与复制、缩放、页码跳转、页内链接、背景（深色、纸张、浅色）和阅读进度保存，书架显示首页作为封面
 - 删除书籍、下拉刷新，与 Fluenca 一致的深色界面
 - Android、iOS、macOS、Windows、Linux 工程配置
 
@@ -21,7 +21,7 @@ Fluenca Reader 是从 Fluenca 主应用拆分出来的独立 Flutter 电子书�
 
 ## 开发
 
-项目的 Dart SDK 下限与 Fluenca 主项目保持为 `3.8.1`。
+项目的 Dart SDK 下限为 `3.10`（PDF 组件的要求）。
 
 ```bash
 flutter pub get
@@ -46,4 +46,6 @@ MOBI 当前支持无压缩及 PalmDOC LZ77 压缩的无 DRM Mobipocket 6/7 文�
 
 ## PDF 组件
 
-PDF 阅读使用 Syncfusion Flutter PDF Viewer。发布应用前，请确认所使用的 Syncfusion Community License 或商业许可证满足发布条件。
+PDF 阅读使用 [pdfrx](https://pub.dev/packages/pdfrx)（MIT 许可证），底层是 Google 的 PDFium。首次构建时会从 GitHub 下载对应平台的 PDFium，需要能访问 GitHub。
+
+pdfrx 固定在 2.4.x：更新的版本改用独立的 `material_ui` 包和它自己的主题。暂不支持设有密码的 PDF。

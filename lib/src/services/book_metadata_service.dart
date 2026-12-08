@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 
 import '../models/ebook.dart';
 import 'epub_service.dart';
 import 'mobi_service.dart';
+import 'pdf_metadata_reader.dart';
 
 /// What the library shows about a book.
 class BookMetadata {
@@ -27,7 +29,6 @@ class BookMetadataService {
   static const _version = 1;
 
   Future<BookMetadata> load(Ebook book) async {
-    if (book.type == EbookType.pdf) return const BookMetadata();
     return await _readCache(book) ?? await _extract(book);
   }
 
@@ -54,26 +55,35 @@ class BookMetadataService {
   }
 
   Future<BookMetadata> _extract(Ebook book) async {
-    ReflowableBook? content;
+    var content = (
+      title: null as String?,
+      author: null as String?,
+      cover: null as Uint8List?,
+    );
     try {
       content = switch (book.type) {
-        EbookType.epub => await const EpubService().parseFile(book.file.path),
-        EbookType.mobi => await const MobiService().parseFile(book.file.path),
-        EbookType.pdf => null,
+        EbookType.epub => _describe(
+          await const EpubService().parseFile(book.file.path),
+        ),
+        EbookType.mobi => _describe(
+          await const MobiService().parseFile(book.file.path),
+        ),
+        EbookType.pdf => await const PdfMetadataReader().read(book.file.path),
       };
-    } on Object {
+    } on Object catch (error) {
       // Opening the book explains the problem. Here the file name will do.
+      debugPrint('读取 ${book.type.name} 的书名和封面失败：$error');
     }
 
-    final cover = content?.cover;
+    final cover = content.cover;
     final metadata = BookMetadata(
-      title: content?.title,
-      author: content?.author,
+      title: content.title,
+      author: content.author,
       cover: cover == null ? null : _coverFile(book),
     );
     try {
       await _dataFile(book).parent.create(recursive: true);
-      if (cover != null) await _coverFile(book).writeAsBytes(cover.bytes);
+      if (cover != null) await _coverFile(book).writeAsBytes(cover);
       await _dataFile(book).writeAsString(
         jsonEncode({
           'version': _version,
@@ -87,6 +97,10 @@ class BookMetadataService {
     }
     return metadata;
   }
+
+  static ({String? title, String? author, Uint8List? cover}) _describe(
+    ReflowableBook book,
+  ) => (title: book.title, author: book.author, cover: book.cover?.bytes);
 
   File _dataFile(Ebook book) => fileFor(book, 'json');
   File _coverFile(Ebook book) => fileFor(book, 'cover');

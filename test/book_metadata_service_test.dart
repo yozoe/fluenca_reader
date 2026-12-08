@@ -4,10 +4,15 @@ import 'package:archive/archive.dart';
 import 'package:fluenca_reader/src/models/ebook.dart';
 import 'package:fluenca_reader/src/services/book_metadata_service.dart';
 import 'package:fluenca_reader/src/services/ebook_library_service.dart';
+import 'package:fluenca_reader/src/services/image_size.dart';
+import 'package:fluenca_reader/src/services/pdf_metadata_reader.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
 
+import 'pdf_fixture.dart';
+
 void main() {
+  setUpPdfium();
   late Directory directory;
   const service = BookMetadataService();
 
@@ -78,4 +83,27 @@ void main() {
       expect((await service.load(book)).title, isNull);
     });
   }
+
+  test('reads the title of a PDF and draws its first page', () async {
+    final file = File(path.join(directory.path, 'file-name.pdf'))
+      ..writeAsStringSync(buildPdf(title: 'Real title', author: 'Real author'));
+    final book = Ebook(file: file, type: EbookType.pdf);
+    final metadata = await service.load(book);
+    expect(metadata.title, 'Real title');
+    expect(metadata.author, 'Real author');
+    final size = readImageSize(metadata.cover!.readAsBytesSync())!;
+    expect((size.width, size.height), (480, 720));
+
+    file.writeAsStringSync('damaged');
+    expect((await service.load(book)).title, 'Real title');
+    await service.remove(book);
+    expect((await service.load(book)).title, isNull);
+  });
+
+  test('ignores PDF titles that are file names', () {
+    for (final title in ['', 'Untitled', 'Microsoft Word - a', 'book.indd']) {
+      expect(PdfMetadataReader.isUsefulTitle(title), isFalse, reason: title);
+    }
+    expect(PdfMetadataReader.isUsefulTitle('Boule de Suif'), isTrue);
+  });
 }
