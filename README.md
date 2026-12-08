@@ -5,7 +5,7 @@ Fluenca Reader 是从 Fluenca 主应用拆分出来的独立 Flutter 电子书�
 ## 功能
 
 - 从设备多选导入 EPUB、PDF、MOBI 文件
-- 独立书架与应用内文件存储，显示封面、书名、作者和阅读进度
+- 独立书架与应用内文件存储，按隔板陈列封面，显示格式和阅读进度
 - EPUB 元数据、章节顺序和目录解析
 - EPUB 3 navigation document 与 EPUB 2 NCX 目录支持
 - EPUB 后台 isolate 解析及压缩包资源限制

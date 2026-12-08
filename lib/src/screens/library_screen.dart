@@ -10,7 +10,7 @@ import '../services/reading_progress_store.dart';
 import '../theme/app_icons.dart';
 import '../widgets/app_empty_state.dart';
 import '../widgets/app_sheet.dart';
-import '../widgets/book_cover.dart';
+import '../widgets/bookcase.dart';
 import 'book_opening_screen.dart';
 import 'pdf_reader_screen.dart';
 
@@ -152,7 +152,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
           title: _titleOf(book),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Tells editions of the same book apart.
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(
+                  book.fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 20),
                 leading: const Icon(AppIcons.book),
@@ -180,7 +193,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final confirmed = await confirmDangerousAction(
       context,
       title: '删除电子书？',
-      message: '“${_titleOf(book)}”和它的阅读进度将从本应用中删除。',
+      message:
+          '“${_titleOf(book)}”（${book.type.name.toUpperCase()}）和它的阅读进度将从本应用中删除。',
       confirmLabel: '删除',
     );
     if (!confirmed) return;
@@ -249,119 +263,28 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     return RefreshIndicator(
       onRefresh: _loadBooks,
-      child: ListView.separated(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 104),
-        itemCount: _books.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 12),
-        itemBuilder: (context, index) {
-          final book = _books[index];
-          return _BookCard(
-            key: ValueKey(book.file.path),
-            book: book,
-            title: _titleOf(book),
-            metadata: _metadata[book.file.path],
-            readFraction: _progressStore?.readFraction(
-              book.type,
-              book.fileName,
-            ),
-            onOpen: () => _openBook(book),
-            onMenu: () => _showBookMenu(book),
-          );
-        },
-      ),
+      child: Bookcase(books: [for (final book in _books) _shelve(book)]),
     );
   }
-}
 
-class _BookCard extends StatelessWidget {
-  const _BookCard({
-    super.key,
-    required this.book,
-    required this.title,
-    required this.metadata,
-    required this.readFraction,
-    required this.onOpen,
-    required this.onMenu,
-  });
-
-  final Ebook book;
-  final String title;
-  final BookMetadata? metadata;
-  final double? readFraction;
-  final VoidCallback onOpen;
-  final VoidCallback onMenu;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-    final author = metadata?.author;
-    final fraction = readFraction;
+  ShelvedBook _shelve(Ebook book) {
+    final metadata = _metadata[book.file.path];
+    final fraction = _progressStore?.readFraction(book.type, book.fileName);
     final status = switch (fraction) {
       null => '未读',
       >= 1 => '已读完',
-      < 0.01 => '刚开始读',
-      _ => '已读 ${(fraction * 100).floor()}%',
+      < 0.01 => '刚开始',
+      _ => '${(fraction * 100).floor()}%',
     };
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onOpen,
-        onLongPress: onMenu,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
-          child: Row(
-            children: [
-              BookCover(cover: metadata?.cover, width: 64),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    if (author != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        author,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: secondaryStyle,
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    if (fraction != null) ...[
-                      LinearProgressIndicator(
-                        value: fraction,
-                        minHeight: 3,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    Text(
-                      '${book.type.name.toUpperCase()} · $status',
-                      style: secondaryStyle,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                onPressed: onMenu,
-                tooltip: '更多',
-                icon: const Icon(AppIcons.more),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return ShelvedBook(
+      id: book.file.path,
+      title: _titleOf(book),
+      author: metadata?.author,
+      cover: metadata?.cover,
+      label: '${book.type.name.toUpperCase()} · $status',
+      readFraction: fraction,
+      onOpen: () => _openBook(book),
+      onMenu: () => _showBookMenu(book),
     );
   }
 }
